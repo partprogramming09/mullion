@@ -2,7 +2,8 @@
 // the depth buffer's stored value for it is inside [min, max]). a 4x depth buffer whose samples hold different depths
 // keeps, of a draw tested against it, only the samples whose depth is in the range; a draw that writes depth between
 // two tested draws changes what the second passes; and a new range does, with the depth unchanged. on a GPU without
-// the test (Apple9 and before) the pixel shader tests what a kernel found before the draw's pass, which these cover.
+// the test (Apple9 and before) the pixel shader tests what a kernel found before the draw's pass, which these cover,
+// also on a depth view of a mip level past the first.
 #include "d3d12_test.hpp"
 #include <cmath>
 
@@ -125,8 +126,18 @@ main(int argc, char **argv) {
         &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_RESOLVE_DEST, nullptr, IID_PPV_ARGS(&resolved)
     ));
   }
+  // level 1 of this one is the size of the target
+  ComPtr<ID3D12Resource> mipped;
+  {
+    D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, size * 2, size * 2, 1, 2, DXGI_FORMAT_D32_FLOAT,
+                             {1, 0}};
+    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
+    CHECK(device->CreateCommittedResource(
+        &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_DEPTH_WRITE, nullptr, IID_PPV_ARGS(&mipped)
+    ));
+  }
   ComPtr<ID3D12DescriptorHeap> rtvs, dsvs;
-  D3D12_DESCRIPTOR_HEAP_DESC rtv_desc{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 2}, dsv_desc{D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 2};
+  D3D12_DESCRIPTOR_HEAP_DESC rtv_desc{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 2}, dsv_desc{D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 3};
   CHECK(device->CreateDescriptorHeap(&rtv_desc, IID_PPV_ARGS(&rtvs)));
   CHECK(device->CreateDescriptorHeap(&dsv_desc, IID_PPV_ARGS(&dsvs)));
   D3D12_CPU_DESCRIPTOR_HANDLE rtv[2], dsv[2];
@@ -142,6 +153,14 @@ main(int argc, char **argv) {
     device->CreateRenderTargetView(targets[ms].Get(), nullptr, rtv[ms]);
     device->CreateDepthStencilView(depths[ms].Get(), nullptr, dsv[ms]);
   }
+
+  D3D12_CPU_DESCRIPTOR_HANDLE mip_dsv{
+      dsvs->GetCPUDescriptorHandleForHeapStart().ptr +
+      2 * device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV)
+  };
+  D3D12_DEPTH_STENCIL_VIEW_DESC mip_desc{DXGI_FORMAT_D32_FLOAT, D3D12_DSV_DIMENSION_TEXTURE2D};
+  mip_desc.Texture2D.MipSlice = 1;
+  device->CreateDepthStencilView(mipped.Get(), &mip_desc, mip_dsv);
 
   ComPtr<ID3D12CommandQueue> queue;
   D3D12_COMMAND_QUEUE_DESC queue_desc{D3D12_COMMAND_LIST_TYPE_DIRECT};
@@ -173,7 +192,7 @@ main(int argc, char **argv) {
     list->ClearRenderTargetView(rtv[ms], zero, 0, nullptr);
     list->ClearDepthStencilView(dsv[ms], D3D12_CLEAR_FLAG_DEPTH, 0.5f, 0, 0, nullptr);
   };
-  // the target's first row, resolved where it has samples
+  // the whole target, resolved where it has samples
   auto finish = [&](UINT ms, float *out) -> HRESULT {
     ID3D12Resource *read = targets[ms].Get();
     if (ms) {
@@ -199,17 +218,19 @@ main(int argc, char **argv) {
     float *mapped;
     if (FAILED(hr = readback->Map(0, nullptr, (void **)&mapped)))
       return hr;
-    memcpy(out, mapped, size * sizeof(float));
+    for (UINT y = 0; y < size; y++)
+      memcpy(out + y * size, mapped + y * row / sizeof(float), size * sizeof(float));
     readback->Unmap(0, nullptr);
     allocator->Reset();
     return list->Reset(allocator.Get(), nullptr);
   };
   unsigned failures = 0;
-  float got[size];
-  auto expect_row = [&](const char *what, auto &&want) {
-    for (UINT x = 0; x < size; x++)
-      if (std::fabs(got[x] - want(x)) > 1e-4f && failures++ < 12)
-        printf("%s: pixel %u is %g, want %g\n", what, x, got[x], want(x));
+  float got[size * size];
+  // `want` by column: every row is the same
+  auto expect = [&](const char *what, auto &&want) {
+    for (UINT i = 0; i < size * size; i++)
+      if (std::fabs(got[i] - want(i % size)) > 1e-4f && failures++ < 12)
+        printf("%s: pixel %u,%u is %g, want %g\n", what, i % size, i / size, got[i], want(i % size));
   };
 
   step("a 4x depth buffer of 0.1, 0.2, 0.3 and 0.4 by sample keeps the samples in [0.15, 0.35]");
@@ -220,7 +241,7 @@ main(int argc, char **argv) {
   list->OMSetDepthBounds(0.15f, 0.35f);
   draw(tested_ms.Get(), 0.5f, 1, 0, 1);
   CHECK(finish(1, got));
-  expect_row("4x, two samples of four in the bounds", [](UINT) { return 0.5f; });
+  expect("4x, two samples of four in the bounds", [](UINT) { return 0.5f; });
 
   step("a draw that writes depth between two tested draws changes what the second passes");
   begin(0);
@@ -230,7 +251,7 @@ main(int argc, char **argv) {
   draw(tested.Get(), 0.5f, 2, 0, 1);
   CHECK(finish(0, got));
   // the left half's depth is 0.9 and out of the bounds: its pixels keep the depth draw's 3
-  expect_row("the second tested draw after depth changed", [&](UINT x) { return x < size / 2 ? 3.0f : 2.0f; });
+  expect("the second tested draw after depth changed", [&](UINT x) { return x < size / 2 ? 3.0f : 2.0f; });
 
   step("a new range, the depth the same, changes what passes");
   begin(0);
@@ -241,7 +262,18 @@ main(int argc, char **argv) {
   draw(tested.Get(), 0.5f, 2, 0, 1);
   CHECK(finish(0, got));
   // the left half's depth is 0.2, in the second range; the right half's 0.5, in the first
-  expect_row("two ranges over the same depth", [&](UINT x) { return x < size / 2 ? 2.0f : 1.0f; });
+  expect("two ranges over the same depth", [&](UINT x) { return x < size / 2 ? 2.0f : 1.0f; });
+
+  step("a depth view of the second mip is tested over its whole size");
+  begin(0);
+  list->OMSetRenderTargets(1, &rtv[0], FALSE, &mip_dsv);
+  list->ClearDepthStencilView(mip_dsv, D3D12_CLEAR_FLAG_DEPTH, 0.5f, 0, 0, nullptr);
+  list->OMSetDepthBounds(0.8f, 0.9f);
+  draw(tested.Get(), 0.5f, 1, 0, 1);
+  list->OMSetDepthBounds(0.4f, 0.6f);
+  draw(tested.Get(), 0.5f, 2, 0, 1);
+  CHECK(finish(0, got));
+  expect("the second mip, all of it in the bounds", [](UINT) { return 2.0f; });
 
   printf("%s: %u wrong values\n", failures ? "failed" : "passed", failures);
   return failures != 0;

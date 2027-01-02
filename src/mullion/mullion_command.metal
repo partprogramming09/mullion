@@ -610,16 +610,12 @@ struct linear_texture_desc {
   constant linear_texture_desc& desc [[buffer(1)]],
   ushort2 pos [[thread_position_in_grid]]
 ) {
-  uint width = tex_depth.get_width();
-  uint height = tex_depth.get_height();
   uint buffer_offset = pos.x * sizeof(packed_d32s8x24) 
                         + pos.y * desc.bytes_per_row;
-  if (width > pos.x && height > pos.y) {
-    // the unused bytes too: the buffer can hold an older texel there
-    *reinterpret_cast<device packed_d32s8x24 *>(buffer + buffer_offset) = {
-      tex_depth.read(pos).x, uchar(tex_stencil.read(pos).x), {0, 0, 0}
-    };
-  }
+  // the unused bytes too: the buffer can hold an older texel there
+  *reinterpret_cast<device packed_d32s8x24 *>(buffer + buffer_offset) = {
+    tex_depth.read(pos).x, uchar(tex_stencil.read(pos).x), {0, 0, 0}
+  };
 }
 
 [[kernel]] void cs_copy_to_buffer_d24s8(
@@ -629,16 +625,12 @@ struct linear_texture_desc {
   constant linear_texture_desc& desc [[buffer(1)]],
   ushort2 pos [[thread_position_in_grid]]
 ) {
-  uint width = tex_depth.get_width();
-  uint height = tex_depth.get_height();
   uint buffer_offset = pos.x * sizeof(uint) 
                         + pos.y * desc.bytes_per_row;
-  if (width > pos.x && height > pos.y) {
-    auto dst = reinterpret_cast<device uint *>(buffer + buffer_offset);
-    float depth = tex_depth.read(pos).x;
-    uint stencil = tex_stencil.read(pos).x;
-    *dst = (uint(round(kD24UnormMax * clamp(depth, 0.0, 1.0))) & kD24UnormMax) | (stencil << 24);
-  }
+  auto dst = reinterpret_cast<device uint *>(buffer + buffer_offset);
+  float depth = tex_depth.read(pos).x;
+  uint stencil = tex_stencil.read(pos).x;
+  *dst = (uint(round(kD24UnormMax * clamp(depth, 0.0, 1.0))) & kD24UnormMax) | (stencil << 24);
 }
 
 [[kernel]] void cs_clear_texture2d_float(
@@ -1076,6 +1068,9 @@ static uint feedback_byte(constant MullionFeedbackMetadata &meta, uint3 pos) {
   *(device uint *)texel = uint(round(kD24UnormMax * clamp(depth, 0.0f, 1.0f)));
 }
 
+// no size check in the kernels that read one mip of a depth texture: each is dispatched over exactly that level's size,
+// and on Metal 4, get_width/get_height of a view bound in an argument table apply its first mip level twice
+
 // the samples of a depth attachment whose depth is in the bounds, a bit each in a byte for each pixel, for the depth
 // bounds test of a GPU without one (SM50_SHADER_PSO_PIXEL_SHADER_DATA's depth_bounds); an array's first slice
 struct DepthBounds {
@@ -1086,8 +1081,6 @@ struct DepthBounds {
 [[kernel]] void depth_bounds_samples_2d(
     depth2d<float, access::read> depth [[texture(0)]], device uchar *samples [[buffer(1)]],
     constant DepthBounds &bounds [[buffer(0)]], uint2 pos [[thread_position_in_grid]]) {
-  if (pos.x >= depth.get_width() || pos.y >= depth.get_height())
-    return;
   float z = depth.read(pos);
   samples[pos.y * bounds.pitch + pos.x] = z >= bounds.range.x && z <= bounds.range.y;
 }
@@ -1095,8 +1088,6 @@ struct DepthBounds {
 [[kernel]] void depth_bounds_samples_2d_array(
     depth2d_array<float, access::read> depth [[texture(0)]], device uchar *samples [[buffer(1)]],
     constant DepthBounds &bounds [[buffer(0)]], uint2 pos [[thread_position_in_grid]]) {
-  if (pos.x >= depth.get_width() || pos.y >= depth.get_height())
-    return;
   float z = depth.read(pos, 0);
   samples[pos.y * bounds.pitch + pos.x] = z >= bounds.range.x && z <= bounds.range.y;
 }
@@ -1104,8 +1095,6 @@ struct DepthBounds {
 [[kernel]] void depth_bounds_samples_2d_ms(
     depth2d_ms<float, access::read> depth [[texture(0)]], device uchar *samples [[buffer(1)]],
     constant DepthBounds &bounds [[buffer(0)]], uint2 pos [[thread_position_in_grid]]) {
-  if (pos.x >= depth.get_width() || pos.y >= depth.get_height())
-    return;
   uint kept = 0;
   for (uint s = 0; s < depth.get_num_samples(); s++) {
     float z = depth.read(pos, s);
@@ -1117,8 +1106,6 @@ struct DepthBounds {
 [[kernel]] void depth_bounds_samples_2d_ms_array(
     depth2d_ms_array<float, access::read> depth [[texture(0)]], device uchar *samples [[buffer(1)]],
     constant DepthBounds &bounds [[buffer(0)]], uint2 pos [[thread_position_in_grid]]) {
-  if (pos.x >= depth.get_width() || pos.y >= depth.get_height())
-    return;
   uint kept = 0;
   for (uint s = 0; s < depth.get_num_samples(); s++) {
     float z = depth.read(pos, 0, s);
