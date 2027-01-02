@@ -846,6 +846,8 @@ struct PipelineStatisticsSum {
   uint predicated_count;
   uint first_draw;
   uint draw_count;
+  uint first_pixel;
+  uint pixel_count;
 };
 
 struct IndirectInvocations {
@@ -867,11 +869,15 @@ constant constexpr uint kStatisticsSumThreads = 256;
                                         device ulong *results [[buffer(2)]],
                                         constant PredicatedStatistics *predicated [[buffer(3)]],
                                         constant ulong *draws [[buffer(4)]],
+                                        constant VisibilitySlot *pixels [[buffer(5)]],
                                         uint i [[threadgroup_position_in_grid]],
                                         uint t [[thread_index_in_threadgroup]]) {
   constant PipelineStatisticsSum &sum = sums[i];
   enum { Pixels, Primitives, Clipped, GSInvocations, GSPrimitives, Vertices, Threads, Totals };
   ulong total[Totals] = {};
+  // the draws whose pixel shader runs Metal counted
+  for (uint k = t; k < sum.pixel_count; k += kStatisticsSumThreads)
+    total[Pixels] += *pixels[sum.first_pixel + k].count;
   for (uint k = sum.first_draw + t; k < sum.first_draw + sum.draw_count; k += kStatisticsSumThreads) {
     device const PipelineStatisticsResult &count =
         *reinterpret_cast<device const PipelineStatisticsResult *>(draws[k] & ~1ul);

@@ -615,6 +615,7 @@ class MTLD3D12GraphicsCommandListImpl : public MTLD3D12DeviceChild<MTLD3D12Graph
     uint64_t counts[14];
     uint32_t query, size, first_dispatch, dispatch_count, first_predicated, predicated_count;
     uint32_t first_draw, draw_count;
+    uint32_t first_pixel, pixel_count;
   };
   struct PredicatedStatistics {
     uint64_t vertices, primitives, clipped, threads, skips;
@@ -629,6 +630,16 @@ class MTLD3D12GraphicsCommandListImpl : public MTLD3D12DeviceChild<MTLD3D12Graph
   std::vector<PredicatedStatistics> predicated_statistics_;
   // the address of each draw's counters, whose low bit says that the draw's primitives do not reach the clipper
   std::vector<uint64_t> draw_statistics_;
+  // the visibility slots of the draws whose samples are their pixel shader's runs (SamplesAreRuns)
+  std::vector<uint64_t> pixel_statistics_;
+
+  // a pipeline statistics query takes a draw's pixel shader runs from Metal's free visibility count where the two are
+  // the same (pixels_from_visibility, without coarse shading). a shader that counts them itself writes memory, for
+  // which Metal gives up hidden surface removal and early tests
+  bool
+  SamplesAreRuns() {
+    return !active_statistics_.empty() && pso_graphics_ && pso_graphics_->pixels_from_visibility && !CoarseShading();
+  }
 
   // the GPU captures pixel executions and strip cuts before later work can change the draw's inputs
   void CountDraw(uint64_t vertices, uint64_t instances, bool indexed = false, uint32_t start = 0) {
@@ -710,11 +721,13 @@ class MTLD3D12GraphicsCommandListImpl : public MTLD3D12DeviceChild<MTLD3D12Graph
   }
 
   // Metal counts a slot's samples in 32 bits (tests/native/visibility_width.swift), so every draw counted by
-  // any query takes one slot. a second mode change without an intervening command replaces the first
+  // any query takes one slot. a second mode change without an intervening command replaces the first. without a draw
+  // that follows (`draw`), counting is only turned off
   void
-  CountVisibility() {
+  CountVisibility(bool draw = true) {
     auto render = CurrentRenderPass();
-    if (!render || (active_queries_.empty() && !render->visibility_buffer))
+    bool occlusion = draw && !active_queries_.empty(), pixels = draw && SamplesAreRuns();
+    if (!render || (!occlusion && !pixels && !render->visibility_buffer))
       return;
     auto &cmd =
         render->cmd_tail->type == WMTRenderCommandSetVisibilityMode
@@ -722,10 +735,13 @@ class MTLD3D12GraphicsCommandListImpl : public MTLD3D12DeviceChild<MTLD3D12Graph
             : RecordCommand<wmtcmd_render_setvisibilitymode>(*allocator_.ptr(), WMTRenderCommandSetVisibilityMode);
     cmd.mode = WMTVisibilityResultModeDisabled;
     cmd.offset = 0;
-    if (active_queries_.empty())
+    if (!occlusion && !pixels)
       return;
     auto [window, address, offset] = allocator_->VisibilitySlot();
-    visibility_slots_.push_back(address);
+    if (occlusion)
+      visibility_slots_.push_back(address);
+    if (pixels)
+      pixel_statistics_.push_back(address);
     if (visibility_runs_.empty() || visibility_runs_.back().buffer != window.handle ||
         visibility_runs_.back().end != offset)
       visibility_runs_.push_back({window.handle, offset, offset});
@@ -925,12 +941,14 @@ class MTLD3D12GraphicsCommandListImpl : public MTLD3D12DeviceChild<MTLD3D12Graph
       upload(1, indirect_dispatches_, "statistics dispatches");
       upload(3, predicated_statistics_, "predicated statistics");
       upload(4, draw_statistics_, "draw statistics addresses");
+      upload(5, pixel_statistics_, "pixel statistics slots");
       // one group per query, sharing the draws (kStatisticsSumThreads in mullion_command.metal)
       dispatch(statistics_sums_, pipeline, 256, "statistics sums");
       if (active_statistics_.empty()) {
         indirect_dispatches_.clear();
         predicated_statistics_.clear();
         draw_statistics_.clear();
+        pixel_statistics_.clear();
       }
     }
     allocator_->InvalidateCurrentPass();
@@ -1211,6 +1229,7 @@ public:
     held_writes_.clear();
     active_statistics_.clear();
     statistics_sums_.clear();
+    pixel_statistics_.clear();
     indirect_dispatches_.clear();
     draw_statistics_.clear();
     predicated_statistics_.clear();
@@ -1703,6 +1722,9 @@ public:
         pso_graphics_->depth_bounds == DepthBoundsMode::Shader || coarse) {
       if (!PrepareRenderState(dsv_readonly, coarse))
         return false;
+    } else if (SamplesAreRuns()) {
+      // a draw that changes no state still needs a slot of its own, as its samples would add to the last one's 32 bits
+      CountVisibility();
     }
 
     // under tessellation the vertex and hull shaders run in the object stage, the domain shader in the mesh stage; with
@@ -1818,7 +1840,7 @@ public:
     if (pass && ((dirty_state_.test(DirtyState::ScissorRect) && pass->scissors + count > WMT::kPassRectangles) ||
                  (dirty_state_.test(DirtyState::Viewport) && pass->viewports + count > WMT::kPassRectangles) ||
                  (pass->visibility_buffer && allocator_->visibility_used_ == allocator_->kVisibilityWindow &&
-                  !active_queries_.empty()) ||
+                  (!active_queries_.empty() || SamplesAreRuns())) ||
                  (pass->rasterless && !pso_graphics_->rasterless))) {
       allocator_->InvalidateCurrentPass();
       pass = nullptr;
@@ -1835,7 +1857,7 @@ public:
       // a draw whose vertices may read what the pass's own work since it began did not
       allocator_->encoder_current->late = false;
     }
-    if (!active_queries_.empty())
+    if (!active_queries_.empty() || !active_statistics_.empty())
       CountVisibility();
 
     if (!BindRenderPipeline(dsv_readonly))
@@ -2430,8 +2452,19 @@ public:
   PipelineChoice
   Choice(bool counting) {
     auto pass = static_cast<RenderEncoderData *>(allocator_->encoder_current);
-    return {topology_, indices_ == Indices::Cuts, indices_ == Indices::View, counting, !active_statistics_.empty(),
-            !active_queries_.empty(), CoarseShading(), pass_rtvs_, pass->dsv_planar_flags, dsv.Format, pass_colors_};
+    return {
+        topology_,
+        indices_ == Indices::Cuts,
+        indices_ == Indices::View,
+        counting,
+        !active_statistics_.empty() && !SamplesAreRuns(),
+        !active_queries_.empty(),
+        CoarseShading(),
+        pass_rtvs_,
+        pass->dsv_planar_flags,
+        dsv.Format,
+        pass_colors_
+    };
   }
 
   // the pipeline's variant for the topology: a geometry pipeline has one for strips, and with stream output one
@@ -4768,6 +4801,7 @@ public:
       sum.first_dispatch = indirect_dispatches_.size();
       sum.first_predicated = predicated_statistics_.size();
       sum.first_draw = draw_statistics_.size();
+      sum.first_pixel = pixel_statistics_.size();
       active_statistics_.push_back({heap, sum});
       if (active_statistics_.size() == 1)
         dirty_state_.set(DirtyState::GraphicsPipelineState);
@@ -4817,6 +4851,7 @@ public:
       sum.dispatch_count = indirect_dispatches_.size() - sum.first_dispatch;
       sum.predicated_count = predicated_statistics_.size() - sum.first_predicated;
       sum.draw_count = draw_statistics_.size() - sum.first_draw;
+      sum.pixel_count = pixel_statistics_.size() - sum.first_pixel;
       auto page = heap->StatisticsAt(Index);
       if (!page.buffer) {
         recording_error_ = E_OUTOFMEMORY;
@@ -4825,8 +4860,10 @@ public:
       sum.query -= page.first;
       statistics_sums_.push_back({page.buffer, sum});
       active_statistics_.erase(query);
-      if (active_statistics_.empty())
+      if (active_statistics_.empty()) {
+        CountVisibility(false);
         dirty_state_.set(DirtyState::GraphicsPipelineState);
+      }
       return;
     }
     if (Type == D3D12_QUERY_TYPE_TIMESTAMP) {
@@ -4888,7 +4925,7 @@ public:
     active_queries_.erase(query);
     if (!active_queries_.empty())
       return;
-    CountVisibility();
+    CountVisibility(false);
     if (pso_graphics_ && pso_graphics_->depth_bounds == DepthBoundsMode::Shader)
       dirty_state_.set(DirtyState::GraphicsPipelineState);
   };

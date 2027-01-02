@@ -1769,6 +1769,16 @@ public:
                                      pDesc->DSVFormat != DXGI_FORMAT_UNKNOWN)))
       return E_FAIL;
 
+    // a sample the tests pass is one run of the pixel shader where a pixel has one sample and the shader keeps each it
+    // runs for and writes nothing else (D3D11.3 20.4.7). a heap indexed by the shader may hold memory it writes
+    pixels_from_visibility = pDesc->PS.pShaderBytecode && !mesh_shader && !tessellation && !pDesc->GS.pShaderBytecode &&
+                             !stream_output && !conservative && !quad_lines && !diamond_lines && !culls &&
+                             !depth_bounds_emulated && !pDesc->BlendState.AlphaToCoverageEnable &&
+                             pDesc->SampleDesc.Count <= 1 && !pDesc->RasterizerState.ForcedSampleCount &&
+                             (sample_mask & 1) && !ref_ps.PixelShader.Discards && !ref_ps.PixelShader.DepthOutput &&
+                             !ref_ps.PixelShader.HasCoverageOutput && !ref_ps.PixelShader.FineShading &&
+                             !ref_ps.UAVSlotMask && root->ResourceHeapQword == ~0u;
+
     auto geometry_inputs = [&] {
       auto in = std::make_shared<GeometryInputs>();
       in->vs = device_->KeepShader(pDesc->VS);

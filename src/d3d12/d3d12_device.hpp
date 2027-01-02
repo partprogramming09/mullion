@@ -964,6 +964,8 @@ public:
   // each raster sample stands for two of the description's (RasterSampleCount)
   uint8_t paired_samples = 0;
   DepthBoundsMode depth_bounds = DepthBoundsMode::Off;
+  // a draw's visible samples are its pixel shader's runs, which pipeline statistics then take from Metal's count
+  bool pixels_from_visibility = false;
   bool writes_depth = false;
   // conservative rasterization of triangles: the mesh stage reads the viewports (SM50_BINDING_INDEX_VIEWPORTS)
   bool conservative = false;
