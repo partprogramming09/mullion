@@ -1,14 +1,14 @@
 # each render pass reuses its window first counter
 --- a/src/d3d12/d3d12_command_list.cpp
 +++ b/src/d3d12/d3d12_command_list.cpp
-@@ -615,6 +615,10 @@
-     if (active_queries_.empty())
+@@ -738,6 +738,10 @@ class MTLD3D12GraphicsCommandListImpl : public MTLD3D12DeviceChild<MTLD3D12Graph
+     if (!occlusion && !pixels)
        return;
      auto [window, address, offset] = allocator_->VisibilitySlot();
 +    if (!render->visibility_buffer) {
 +      address -= offset - sizeof(uint64_t);
 +      offset = sizeof(uint64_t);
 +    }
-     visibility_slots_.push_back(address);
-     if (visibility_runs_.empty() || visibility_runs_.back().buffer != window.handle ||
-         visibility_runs_.back().end != offset)
+     if (occlusion)
+       visibility_slots_.push_back(address);
+     if (pixels)

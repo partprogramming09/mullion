@@ -1,12 +1,12 @@
 # ending the last active query leaves visibility counting on
-diff --git a/src/d3d12/d3d12_command_list.cpp b/src/d3d12/d3d12_command_list.cpp
-index e5a68a0..820ddae 100644
 --- a/src/d3d12/d3d12_command_list.cpp
 +++ b/src/d3d12/d3d12_command_list.cpp
-@@ -756,5 +756,5 @@ class MTLD3D12GraphicsCommandListImpl : public MTLD3D12DeviceChild<MTLD3D12Graph
-   void
-   CountVisibility() {
+@@ -727,7 +727,7 @@ class MTLD3D12GraphicsCommandListImpl : public MTLD3D12DeviceChild<MTLD3D12Graph
+   CountVisibility(bool draw = true) {
      auto render = CurrentRenderPass();
--    if (!render || (active_queries_.empty() && !render->visibility_buffer))
-+    if (!render || active_queries_.empty())
+     bool occlusion = draw && !active_queries_.empty(), pixels = draw && SamplesAreRuns();
+-    if (!render || (!occlusion && !pixels && !render->visibility_buffer))
++    if (!render || (!occlusion && !pixels))
        return;
+     auto &cmd =
+         render->cmd_tail->type == WMTRenderCommandSetVisibilityMode

@@ -1,10 +1,10 @@
 # a draw that rasterizes stays in the pixel-sized pass a stream output draw began
 --- a/src/d3d12/d3d12_command_list.cpp
 +++ b/src/d3d12/d3d12_command_list.cpp
-@@ -1639,7 +1639,7 @@ public:
+@@ -1841,7 +1841,7 @@ public:
                   (dirty_state_.test(DirtyState::Viewport) && pass->viewports + count > WMT::kPassRectangles) ||
                   (pass->visibility_buffer && allocator_->visibility_used_ == allocator_->kVisibilityWindow &&
-                   !active_queries_.empty()) ||
+                   (!active_queries_.empty() || SamplesAreRuns())) ||
 -                 (pass->rasterless && !pso_graphics_->rasterless))) {
 +                 false)) {
        allocator_->InvalidateCurrentPass();

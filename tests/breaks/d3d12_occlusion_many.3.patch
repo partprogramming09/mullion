@@ -1,15 +1,13 @@
 # an active query loses its segments before a window rollover
 --- a/src/d3d12/d3d12_command_list.cpp
 +++ b/src/d3d12/d3d12_command_list.cpp
-@@ -767,7 +767,10 @@
-     if (active_queries_.empty())
+@@ -738,6 +738,9 @@ class MTLD3D12GraphicsCommandListImpl : public MTLD3D12DeviceChild<MTLD3D12Graph
+     if (!occlusion && !pixels)
        return;
      auto [window, address, offset] = allocator_->VisibilitySlot();
--    visibility_slots_.push_back(address);
 +    if (!visibility_runs_.empty() && visibility_runs_.back().buffer != window.handle)
 +      for (auto &query : active_queries_)
 +        query.first = visibility_slots_.size();
-+    visibility_slots_.push_back(address);
-     if (visibility_runs_.empty() || visibility_runs_.back().buffer != window.handle ||
-         visibility_runs_.back().end != offset)
-       visibility_runs_.push_back({window.handle, offset, offset});
+     if (occlusion)
+       visibility_slots_.push_back(address);
+     if (pixels)

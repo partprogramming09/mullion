@@ -2,12 +2,12 @@
 # family native
 --- a/src/d3d12/d3d12_command_list.cpp
 +++ b/src/d3d12/d3d12_command_list.cpp
-@@ -1653,7 +1653,7 @@ public:
+@@ -1855,7 +1855,7 @@ public:
          shading_rate_pass_ = allocator_->encoder_current;
      } else if (vertex_order_) {
        // a draw whose vertices may read what the pass's own work since it began did not
 -      allocator_->encoder_current->late = false;
 +      (void)0;
      }
-     if (!active_queries_.empty())
+     if (!active_queries_.empty() || !active_statistics_.empty())
        CountVisibility();
