@@ -2713,6 +2713,7 @@ public:
     texture_pool->drain();
     indirect_command_buffers.Drain();
     AgeInputBuffers(0);
+    indirect_command_buffers.Age(0);
     AgeCommandQueuePools(this, true);
     residency::CommitRemovals();
   }

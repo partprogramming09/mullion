@@ -13,6 +13,8 @@ foreach front_end : ['dxil', 'dxbc']
 endforeach
 exe = executable('d3d12_indirect_memory', ['d3d12_indirect_memory.cpp'], dependencies: d3d12_test_deps)
 test('d3d12_indirect_memory_dxbc', exe, args: ['dxbc'], timeout: 600)
+exe = executable('d3d12_indirect_pool_age', ['d3d12_indirect_pool_age.cpp'], dependencies: d3d12_test_deps)
+test('d3d12_indirect_pool_age_dxbc', exe, args: ['dxbc'], timeout: 600)
 # workloads tests/held.py profiles
 executable('d3d12_held', 'd3d12_held.cpp', dependencies: d3d12_test_deps)
 # runs tests/flight.py reads the flight recorder's dumps of

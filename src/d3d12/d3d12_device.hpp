@@ -1163,6 +1163,7 @@ public:
       WMTIndirectCommandBufferInfo kind;
       uint64_t capacity;
       WMTResourceOptions options;
+      uint64_t at = 0;
       bool
       Is(uint64_t key_, const WMTIndirectCommandBufferInfo &kind_, uint64_t capacity_, WMTResourceOptions options_) const {
         return key == key_ && capacity == capacity_ && options == options_ && !memcmp(&kind, &kind_, sizeof(kind));
@@ -1174,11 +1175,13 @@ public:
     Take(uint64_t key, const WMTIndirectCommandBufferInfo &kind, uint64_t capacity, WMTResourceOptions options,
          Pooled &out) {
       std::lock_guard lock(mutex);
-      for (auto it = entries.begin(); it != entries.end(); ++it)
+      // the newest first: what a burst left over stays unused and ages out, instead of taking turns
+      for (auto it = entries.rbegin(); it != entries.rend(); ++it)
         if (it->Is(key, kind, capacity, options)) {
           out = std::move(*it);
           commands -= out.capacity;
-          entries.erase(it);
+          entries.erase(std::next(it).base());
+          oldest_.store(entries.empty() ? 0 : entries.front().at, std::memory_order_relaxed);
           return true;
         }
       return false;
@@ -1187,12 +1190,40 @@ public:
     Give(Pooled &&pooled) {
       if (!pooled.icb || pooled.capacity > kCommands)
         return;
-      std::lock_guard lock(mutex);
-      commands += pooled.capacity;
-      entries.push_back(std::move(pooled));
-      while (commands > kCommands) {
-        commands -= entries.front().capacity;
-        entries.pop_front();
+      std::vector<Pooled> freed;
+      {
+        std::lock_guard lock(mutex);
+        pooled.at = std::max<uint64_t>(GetTickCount64(), 1);
+        commands += pooled.capacity;
+        entries.push_back(std::move(pooled));
+        while (commands > kCommands) {
+          commands -= entries.front().capacity;
+          freed.push_back(std::move(entries.front()));
+          entries.pop_front();
+        }
+        oldest_.store(entries.empty() ? 0 : entries.front().at, std::memory_order_relaxed);
+      }
+    }
+    void
+    Age(uint64_t age) {
+      uint64_t oldest = oldest_.load(std::memory_order_relaxed);
+      if (!oldest)
+        return;
+      if (age) {
+        const uint64_t now = GetTickCount64();
+        if (now <= oldest || now - oldest <= age)
+          return;
+      }
+      std::vector<Pooled> freed;
+      {
+        std::lock_guard lock(mutex);
+        const uint64_t now = GetTickCount64();
+        while (!entries.empty() && (!age || (now > entries.front().at && now - entries.front().at > age))) {
+          commands -= entries.front().capacity;
+          freed.push_back(std::move(entries.front()));
+          entries.pop_front();
+        }
+        oldest_.store(entries.empty() ? 0 : entries.front().at, std::memory_order_relaxed);
       }
     }
 
@@ -1208,6 +1239,8 @@ public:
     // oldest first
     std::deque<Pooled> entries;
     uint64_t commands = 0;
+    // no later than the oldest was pooled, 0 for none
+    std::atomic<uint64_t> oldest_ = 0;
   } indirect_command_buffers;
 
   // what the device's command allocators record into: commands, and what the GPU reads of them. Metal reads
@@ -1336,6 +1369,8 @@ public:
   void
   AgePools() {
     texture_pool->age();
+    // not sooner under memory pressure: making them again each frame costs time and gives nothing back for longer
+    indirect_command_buffers.Age(memory::kTexturePoolAge);
     uint64_t inputs = input_buffers_oldest_.load(std::memory_order_relaxed);
     uint64_t age = memory::Governing() ? 0 : memory::kTexturePoolAge;
     if (!age)
